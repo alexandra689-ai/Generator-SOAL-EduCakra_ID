@@ -335,7 +335,7 @@ const GAYA_GAMBAR = {
     ket: "Ilustrasi buku pelajaran berwarna cerah dan bersih untuk PDF digital atau proyektor."
   }
 };
-const MODEL_BAWAAN = "gemini-2.5-flash-preview-09-2025";
+const MODEL_BAWAAN = "gemini-3.5-flash-lite";
 const MODEL_GAMBAR_BAWAAN = "gemini-nano-banana-2.1";
 
 const DEF = {
@@ -483,29 +483,51 @@ function rancangSlot(S){
 /* ===== PANGGILAN GEMINI & IMAGEN ===== */
 async function panggilAI(S, prompt, sistem, json=true){
   const apiKey = (S.apiKey||"").trim(); // kosong: disediakan otomatis oleh Canvas Gemini
-  const model = (S.model||MODEL_BAWAAN).trim().replace(/^models\//,"");
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const modelAwal = (S.model||MODEL_BAWAAN).trim().replace(/^models\//,"");
+  const daftarModel = apiKey
+    ? [...new Set([modelAwal, "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"].filter(m => m && m !== "gemini-2.5-flash-preview-09-2025"))]
+    : [...new Set([modelAwal, "gemini-2.5-flash-preview-09-2025", "gemini-3.5-flash-lite", "gemini-2.5-flash"].filter(Boolean))];
+
   const body = { contents:[{parts:[{text:prompt}]}], systemInstruction:{parts:[{text:sistem}]}, generationConfig:{ temperature:0.7 } };
   if(json) body.generationConfig.responseMimeType="application/json";
-  const jeda=[1000,2000,4000,8000]; let akhir;
-  for(let i=0;i<=jeda.length;i++){
-    let res;
-    try{ res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}); }
-    catch(e){ akhir=new Error("Tidak dapat terhubung ke layanan Gemini. Pastikan aplikasi dijalankan di Canvas Gemini (atau isi kunci API di Pengaturan bila dijalankan di tempat lain)."); if(i<jeda.length){ await new Promise(r=>setTimeout(r,jeda[i])); continue; } throw akhir; }
-    if(res.ok){
-      const d=await res.json(); const c=d?.candidates?.[0];
-      const t=(c?.content?.parts||[]).map(p=>p.text||"").join("");
-      if(t) return t;
-      akhir=new Error("AI tidak mengembalikan jawaban ("+(c?.finishReason||d?.promptFeedback?.blockReason||"kosong")+").");
-    } else {
-      let pesan=""; try{ pesan=(await res.json())?.error?.message||""; }catch(e){}
-      if(res.status===400||res.status===401||res.status===403) throw new Error("Permintaan ditolak ("+res.status+"). "+(apiKey?"Periksa kunci API di Pengaturan.":"Jika aplikasi dijalankan di luar Canvas Gemini, isi kunci API di Pengaturan.")+" "+pesan);
-      if(res.status===404) throw new Error("Model \""+model+"\" tidak tersedia. Buka Pengaturan dan ganti nama model. "+pesan);
-      akhir=new Error(res.status===429?"Batas pemakaian tercapai (429). Tunggu sebentar lalu tekan \"Lanjutkan yang belum\". "+pesan:"Layanan Gemini bermasalah ("+res.status+"). "+pesan);
+  const jeda=[1000,2000,4000]; let akhir;
+
+  for(const model of daftarModel){
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    let gantiModel = false;
+    for(let i=0;i<=jeda.length;i++){
+      let res;
+      try{ res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}); }
+      catch(e){ akhir=new Error("Tidak dapat terhubung ke layanan Gemini. Periksa koneksi internet Anda atau isi Kunci API di Pengaturan."); if(i<jeda.length){ await new Promise(r=>setTimeout(r,jeda[i])); continue; } break; }
+      if(res.ok){
+        const d=await res.json(); const c=d?.candidates?.[0];
+        const t=(c?.content?.parts||[]).map(p=>p.text||"").join("");
+        if(t) return t;
+        akhir=new Error("AI tidak mengembalikan jawaban ("+(c?.finishReason||d?.promptFeedback?.blockReason||"kosong")+").");
+      } else {
+        let pesan=""; try{ pesan=(await res.json())?.error?.message||""; }catch(e){}
+        if(res.status===404){
+          akhir=new Error("Model \""+model+"\" tidak tersedia. "+pesan);
+          gantiModel = true;
+          break;
+        }
+        if(res.status===400||res.status===401||res.status===403){
+          if(!apiKey && model !== daftarModel[daftarModel.length - 1]){ gantiModel = true; break; }
+          throw new Error("Permintaan ditolak ("+res.status+"). "+(apiKey?"Periksa kembali Kunci API Gemini di Pengaturan.":"Buka Pengaturan di pojok kanan atas dan masukkan Kunci API Gemini Anda.")+" "+pesan);
+        }
+        if(res.status===429){
+          akhir=new Error("Batas pemakaian sementara tercapai (429). Tunggu 15–30 detik lalu coba lagi. "+pesan);
+          if(i<jeda.length){ await new Promise(r=>setTimeout(r,jeda[i]*2)); continue; }
+          gantiModel = true;
+          break;
+        }
+        akhir=new Error("Layanan Gemini bermasalah ("+res.status+"). "+pesan);
+      }
+      if(i<jeda.length) await new Promise(r=>setTimeout(r,jeda[i]));
     }
-    if(i<jeda.length) await new Promise(r=>setTimeout(r,jeda[i]));
+    if(!gantiModel) break;
   }
-  throw akhir;
+  throw akhir || new Error("Gagal menghubungi layanan Gemini.");
 }
 
 async function buatGambarAI(S, promptGambar, q=null){
@@ -531,6 +553,7 @@ async function buatGambarAI(S, promptGambar, q=null){
   const kandidatModel = [...new Set([
     modelUtama,
     "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-lite-image",
     "gemini-3.1-flash-image",
     "gemini-2.5-flash-image"
   ].filter(Boolean))];
@@ -932,6 +955,7 @@ const muatAwal = () => {
     const r = localStorage.getItem("gsa_canvas");
     if (r) {
       const s = Object.assign(JSON.parse(JSON.stringify(DEF)), JSON.parse(r));
+      if (!s.model || s.model === "gemini-2.5-flash-preview-09-2025") s.model = MODEL_BAWAAN;
       if (!s.modelGambar || s.modelGambar.includes("imagen-3")) s.modelGambar = MODEL_GAMBAR_BAWAAN;
       if (!s.gayaGambar) s.gayaGambar = "fotokopi";
       if (s.step === 4 && !s.soal.length) s.step = 3;
